@@ -118,11 +118,22 @@ const KNOBS = [
 const FACTORS = [0.6, 0.8, 1.25, 1.6];
 const round = (x) => Math.max(1, Math.round(x));
 
+const LOG_MAX = 2000;   // 로그는 최근 이만큼만 남김 (예전엔 무한히 늘어서 체크포인트가 84MB가 됐음)
+// 대국 없이 바로 다음 회차로 넘어간 "--- N회차 시작" 줄은 지우고, 남은 것도 최근 LOG_MAX줄만 남김
+function trimLog(log) {
+  const out = log.filter((line, i) => !(line.startsWith("---") && i + 1 < log.length && log[i + 1].startsWith("---")));
+  return out.length > LOG_MAX ? out.slice(-LOG_MAX) : out;
+}
 function loadState() {
-  if (fs.existsSync(CKPT)) return JSON.parse(fs.readFileSync(CKPT, "utf8"));
+  if (fs.existsSync(CKPT)) {
+    const st = JSON.parse(fs.readFileSync(CKPT, "utf8"));
+    st.log = trimLog(st.log || []);
+    return st;
+  }
   return { best: DEFAULT_PARAMS, tried: [], queue: [], round: 0, log: [] };
 }
 function saveState(st) {
+  if (st.log.length > LOG_MAX) st.log = st.log.slice(-LOG_MAX);
   fs.mkdirSync(path.dirname(CKPT), { recursive: true });
   fs.writeFileSync(CKPT + ".tmp", JSON.stringify(st, null, 1));
   fs.renameSync(CKPT + ".tmp", CKPT);   // 저장 도중 끊겨도 파일이 깨지지 않게
@@ -167,8 +178,21 @@ const DEADLINE = Date.now() + (CONF.maxMinutes || 350) * 60000;
   while (true) {
     if (Date.now() > DEADLINE) { console.log("시간 예산 종료. 다음 실행에서 이어감."); saveState(st); break; }
     if (!st.queue.length) {
+      // 기준에서 만들 수 있는 후보를 이미 전부 시도했으면 더 할 게 없음 → 수렴, 종료
+      const keyOfP = (p) => JSON.stringify(p);
+      const fresh = buildQueue(st.best).filter((it) => {
+        const k = keyOfP(applyKnob(st.best, it));
+        return !st.tried.includes(k) && k !== keyOfP(st.best);
+      });
+      if (!fresh.length) {
+        const msg = `=== 수렴: 기준에서 나올 수 있는 후보를 전부 시도했고 이긴 후보가 없음. 최종: ${JSON.stringify(st.best)}`;
+        console.log(msg); st.log.push(msg); st.converged = true; saveState(st);
+        // STOP을 만들어서 워크플로가 다음 실행을 다시 걸지 않게 함
+        fs.writeFileSync(path.join(path.dirname(CKPT), "STOP"), "\n");
+        break;
+      }
       st.round++;
-      st.queue = buildQueue(st.best);
+      st.queue = fresh;
       st.log.push(`--- ${st.round}회차 시작 (기준: ${JSON.stringify(st.best)})`);
       saveState(st);
     }

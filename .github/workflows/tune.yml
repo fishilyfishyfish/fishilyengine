@@ -2,8 +2,8 @@ name: tune
 
 on:
   workflow_dispatch:          # 수동 실행 (Actions 탭에서 Run workflow)
-  schedule:
-    - cron: "0 */6 * * *"     # 6시간마다 자동 실행 (혹시 이어지기가 끊겼을 때 보험)
+  # schedule 크론은 뺐음: state/STOP을 무시하고 6시간마다 계속 돌았기 때문.
+  # 다시 켤 때도 아래 "STOP 확인" 단계가 있으니 STOP이 있으면 바로 끝남.
 
 concurrency:
   group: tune                 # 동시에 두 번 돌지 않게
@@ -24,18 +24,31 @@ jobs:
         with:
           node-version: "20"
 
+      - name: STOP 확인
+        id: stop
+        run: |
+          if [ -f state/STOP ]; then
+            echo "state/STOP 파일이 있어서 튜닝을 건너뜀."
+            echo "stop=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "stop=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: 코어 수 확인
+        if: steps.stop.outputs.stop != 'true'
         run: nproc
 
       - name: 튜닝 실행
+        if: steps.stop.outputs.stop != 'true'
         run: node tune.js tune-config.json
 
       - name: 결과 커밋
-        if: always()
+        if: always() && steps.stop.outputs.stop != 'true'
         run: |
           git config user.name "tune-bot"
           git config user.email "tune-bot@users.noreply.github.com"
           git add state/checkpoint.json || true
+          git add state/STOP 2>/dev/null || true
           git diff --staged --quiet || git commit -m "tune: 진행 상황 저장"
           git pull --rebase --autostash || true
           git push || true
